@@ -1,0 +1,412 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Story recap maker</title>
+<meta name="claude:search" content="Turn a TCX workout file into an animated Instagram story video or still image. Drop in a run or ride, pick a look, add a photo, and watch a blue dot travel the route, then save a 1080 by 1920 recap with route, distance, pace, heart rate and splits.">
+<link href="https://fonts.googleapis.com/css2?family=Barlow:wght@500;600&family=Barlow+Condensed:ital,wght@0,600;0,700;1,800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css">
+<script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+<style>
+#mapbox{position:fixed;left:-10000px;top:0;width:540px;height:960px}
+:root{--bg:#f1f2f5;--card:#fff;--ink:#161a2b;--mute:#5b6075;--line:#d9dbe3;--accent:#d9431e;color-scheme:light}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#11131c;--card:#1a1d2a;--ink:#eef0f7;--mute:#9ca1b8;--line:#30344a;--accent:#ff7a4d;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#11131c;--card:#1a1d2a;--ink:#eef0f7;--mute:#9ca1b8;--line:#30344a;--accent:#ff7a4d;color-scheme:dark}
+*{box-sizing:border-box}[hidden]{display:none!important}body{margin:0;background:var(--bg);color:var(--ink);font:500 15px/1.4 Barlow,system-ui,sans-serif}
+/* layout: controls left, story preview right; stacked on phones */
+main{max-width:900px;margin:auto;padding:20px 16px 40px;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,400px);gap:24px;align-items:start}
+h1{font:italic 800 34px/1 'Barlow Condensed',sans-serif;margin:0 0 4px}p{margin:0;color:var(--mute)}
+.panel{display:flex;flex-direction:column;gap:16px}
+#drop{display:block;border:2px dashed var(--line);border-radius:14px;background:var(--card);padding:22px;text-align:center;cursor:pointer}
+#drop b{display:block;font-size:18px;color:var(--accent)}#drop.over{border-color:var(--accent)}
+input[type=file]{position:absolute;opacity:0;width:1px;height:1px}
+#drop:focus-within,.file:focus-within,button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+label.f{display:flex;flex-direction:column;gap:5px;font-weight:600}
+input[type=text],select{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:8px;padding:9px 10px;width:100%}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.chips{display:flex;flex-wrap:wrap;gap:8px}
+button,.file{font:600 15px Barlow,sans-serif;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:999px;padding:9px 16px;cursor:pointer}
+button[aria-pressed=true]{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
+button:disabled{opacity:.5;cursor:default}#make,#savevid{background:var(--accent);border-color:var(--accent);color:#fff;font-size:18px;padding:13px}
+#save{font-size:16px}#unused{background:var(--accent);border-color:var(--accent);color:#fff;font-size:18px;padding:13px}
+#msg{min-height:1.4em}#msg.err{color:var(--accent);font-weight:600}
+canvas,#out,#vid{width:100%;height:auto;display:block;border-radius:18px;aspect-ratio:9/16}
+.check{display:flex;gap:8px;align-items:center}
+@media(max-width:700px){main{grid-template-columns:minmax(0,1fr)}}
+.panel fieldset{border:0;padding:0;margin:0;display:flex;flex-direction:column;gap:16px;min-width:0}
+.actions{display:flex;flex-direction:column;gap:10px}
+/* iPhone: preview first, actions pinned above the home bar, 16px fields so Safari does not zoom */
+@media(max-width:700px){
+main{display:flex;flex-direction:column;align-items:stretch;gap:14px;padding:calc(12px + env(safe-area-inset-top)) max(16px,env(safe-area-inset-right)) 0 max(16px,env(safe-area-inset-left))}
+.panel,.panel fieldset{display:contents}
+#head{order:-3}#drop{order:-2;padding:14px}main>section:not(.panel){order:-1}
+canvas,#out,#vid{width:auto;max-width:100%;height:56svh;margin:auto}
+input[type=text],select{font-size:16px;min-height:44px}
+button,.file{min-height:44px}.check{min-height:44px}.check input{width:22px;height:22px}
+.row{gap:10px}
+.actions{order:1;position:sticky;bottom:0;z-index:2;gap:8px;background:var(--bg);border-top:1px solid var(--line);margin:0 -16px;padding:10px 16px calc(10px + env(safe-area-inset-bottom))}
+.actions .chips{display:grid;grid-template-columns:1fr 1fr}
+#msg{font-size:13px;text-align:center}
+}
+</style>
+</head>
+<body>
+<div id="mapbox" aria-hidden="true"></div>
+<main>
+<section class="panel">
+<div id="head"><h1>Story recap maker</h1><p>Your TCX file stays on your iPhone. The map service is asked for tiles of the area around your route.</p></div>
+<fieldset id="controls"><label id="drop"><b>Choose a TCX file</b>or drag it here<input type="file" id="tcx"></label>
+<div class="chips" id="themes" aria-label="Look"></div>
+<div class="chips"><label class="file">Add a background photo<input type="file" id="photo" accept="image/*"></label><button id="nophoto" hidden>Remove photo</button></div>
+<label class="f">Map<select id="mapstyle"><option value="sat">Satellite</option><option value="positron">Light</option><option value="liberty">Streets</option><option value="dark">Dark</option><option value="">No map</option></select></label>
+<label class="f">Title<input type="text" id="title" maxlength="28"></label>
+<div class="row">
+<label class="f">Activity<select id="sport"><option value="run">Run</option><option value="ride">Ride</option><option value="hike">Walk or hike</option></select></label>
+<label class="f">Units<select id="units"><option value="km">Kilometres</option><option value="mi">Miles</option></select></label>
+</div>
+<label class="f">Bottom chart<select id="chart"><option value="splits">Splits</option><option value="ele">Elevation</option><option value="hr">Heart rate</option></select></label>
+<label class="check"><input type="checkbox" id="trim" checked>Hide the first and last 200 m of the map</label>
+<label class="f">Video length<select id="len"><option value="6">6 seconds</option><option value="10" selected>10 seconds</option><option value="15">15 seconds</option></select></label>
+</fieldset>
+<div class="actions">
+<button id="make">Make video</button>
+<button id="savevid" hidden>Save video</button>
+<div class="chips"><button id="play">Play preview</button><button id="save">Save still image</button></div>
+<div id="msg" role="status">Showing a made-up sample run until you add yours.</div>
+</div>
+</section>
+<section>
+<canvas id="c" width="1080" height="1920" aria-label="Story preview"></canvas>
+<video id="vid" controls playsinline loop muted hidden></video>
+<img id="out" alt="Your story image" hidden>
+</section>
+</main>
+<script>
+const $=i=>document.getElementById(i), cv=$('c'), g=cv.getContext('2d');
+const T={
+ Dusk:{bg:['#2a1650','#7a2458','#e0603a'],ink:'#fff',mute:'rgba(255,255,255,.7)',a:'#ffd166',slow:'#ff8fa3',fast:'#fff3b0'},
+ Alpine:{bg:['#06363d','#0b5560','#11707a'],ink:'#f4fffd',mute:'rgba(232,255,250,.68)',a:'#ffc93c',slow:'#7fe0d0',fast:'#ffc93c'},
+ Paper:{bg:['#f4f1ea','#f4f1ea','#e9e4da'],ink:'#151a2e',mute:'#6a6d7c',a:'#e0461f',slow:'#31407a',fast:'#e0461f'},
+ Carbon:{bg:['#14161c','#1c1f29','#0d0e12'],ink:'#f5f6fa',mute:'#989cad',a:'#5ab8ff',slow:'#6a5cff',fast:'#5ee6ff'}};
+let theme='Dusk', photo=null, data=sample(), isSample=true;
+
+function hav(a,b){const r=Math.PI/180,x=(b.lat-a.lat)*r,y=(b.lon-a.lon)*r;return 12742000*Math.asin(Math.sqrt(Math.sin(x/2)**2+Math.cos(a.lat*r)*Math.cos(b.lat*r)*Math.sin(y/2)**2))}
+
+function parse(text){
+ const doc=new DOMParser().parseFromString(text.replace(/^[\s\uFEFF]+/,''),'application/xml');
+ if(doc.getElementsByTagName('parsererror').length) throw Error('This file is not readable XML. Export the activity as TCX again.');
+ const all=(n,t)=>[...n.getElementsByTagNameNS('*',t)];
+ const act=all(doc,'Activity')[0]||all(doc,'Course')[0];
+ if(!act) throw Error('No activity found. Check that this is a TCX file, not a GPX or FIT file.');
+ const num=(n,t)=>{const e=all(n,t)[0];if(!e)return null;const v=parseFloat(e.textContent);return isFinite(v)?v:null};
+ const pts=all(act,'Trackpoint').map(p=>{
+  const hr=all(p,'HeartRateBpm')[0], time=all(p,'Time')[0];
+  return {t:time?Date.parse(time.textContent)/1000:null,lat:num(p,'LatitudeDegrees'),lon:num(p,'LongitudeDegrees'),ele:num(p,'AltitudeMeters'),d:num(p,'DistanceMeters'),hr:hr?num(hr,'Value'):null}
+ }).filter(p=>p.t!=null&&isFinite(p.t));
+ if(pts.length<2) throw Error('This file has no recorded track points, so there is nothing to draw.');
+ const laps=all(act,'Lap');
+ let lapT=0,cal=0,lapD=0;
+ for(const l of laps){const kid=t=>{const e=[...l.children].find(c=>c.localName===t);return e?parseFloat(e.textContent)||0:0};lapT+=kid('TotalTimeSeconds');cal+=kid('Calories');lapD+=kid('DistanceMeters')}
+ return build(pts,act.getAttribute('Sport')||'',lapT,cal,lapD);
+}
+
+function build(pts,sport,lapT,cal,lapD){
+ let d=0,mt=0,prev=null;
+ pts.forEach((p,i)=>{
+  const q=pts[i-1];
+  const gps=p.lat!=null&&p.lon!=null;
+  let step=0;
+  if(gps){if(prev)step=hav(prev,p);prev=p}
+  d=p.d!=null?Math.max(d,p.d):d+step;
+  if(q){const dt=p.t-q.t,v=(d-q.d)/(dt||1);if(dt>0&&!(v<0.4&&dt>5)&&!(dt>60&&v<1))mt+=dt}
+  p.d=d;p.mt=mt;
+ });
+ const dist=d||lapD;
+ if(!dist) throw Error('This file records no distance, so a recap cannot be made from it.');
+ const time=lapT||mt||pts.at(-1).t-pts[0].t;
+ let gain=0,ref=null;
+ const raw=pts.filter(p=>p.ele!=null);
+ raw.forEach((p,i)=>{const w=raw.slice(Math.max(0,i-4),i+5),e=w.reduce((s,x)=>s+x.ele,0)/w.length;
+  if(ref==null)ref=e;else if(e-ref>2){gain+=e-ref;ref=e}else if(ref-e>2)ref=e});
+ const hrs=pts.filter(p=>p.hr>0).map(p=>p.hr);
+ return {pts,sport:/bik|cycl/i.test(sport)?'ride':/walk|hik/i.test(sport)?'hike':'run',dist,time,
+  gain:raw.length?gain:null,hr:hrs.length?hrs.reduce((a,b)=>a+b)/hrs.length:null,max:hrs.length?hrs.reduce((a,b)=>Math.max(a,b)):null,cal:cal||null,start:pts[0].t*1000};
+}
+
+function sample(){
+ const pts=[];let t=Date.UTC(2026,11,20,8,12)/1000,d=0;
+ for(let i=0;i<=600;i++){const a=i/600*Math.PI*2,r=1+.22*Math.sin(3*a)+.1*Math.cos(5*a);
+  const p={t,lat:45+.0108*r*Math.sin(a),lon:6+.0175*r*Math.cos(a),ele:240+28*Math.sin(2*a)+9*Math.sin(7*a),hr:148+14*Math.sin(3*a-1)+i/60,d:null};
+  if(i)d+=hav(pts[i-1],p);p.d=d;pts.push(p);t+=(i<600?hav(p,{lat:45+.0108*(1+.22*Math.sin(3*(a+Math.PI/300))+.1*Math.cos(5*(a+Math.PI/300)))*Math.sin(a+Math.PI/300),lon:6+.0175*(1+.22*Math.sin(3*(a+Math.PI/300))+.1*Math.cos(5*(a+Math.PI/300)))*Math.cos(a+Math.PI/300)}):0)*(.315+.035*Math.sin(2*a+1)+.015*Math.sin(11*a))}
+ return build(pts,'Running',0,612,0);
+}
+
+const clock=s=>{s=Math.round(s);const h=s/3600|0,m=s/60%60|0,x=String(s%60).padStart(2,'0');return h?`${h}:${String(m).padStart(2,'0')}:${x}`:`${m}:${x}`};
+function defaultTitle(){const h=new Date(data.start).getHours();return (h<5?'Night':h<12?'Morning':h<18?'Afternoon':'Evening')+' '+{run:'run',ride:'ride',hike:'walk'}[$('sport').value]}
+
+function text(s,x,y,size,color,o={}){
+ const fam=o.body?'Barlow':'"Barlow Condensed"';
+ const set=z=>g.font=`${o.italic?'italic ':''}${o.w||700} ${z}px ${fam}, sans-serif`;
+ set(size);const w=g.measureText(s).width;if(o.max&&w>o.max)set(size*o.max/w);
+ g.fillStyle=color;g.textAlign=o.align||'left';g.textBaseline='alphabetic';g.fillText(s,x,y);
+}
+const mix=(a,b,k)=>{const h=c=>[1,3,5].map(i=>parseInt(c.slice(i,i+2),16)),x=h(a),y=h(b);return `rgb(${x.map((v,i)=>Math.round(v+(y[i]-v)*k))})`};
+
+function background(c){
+ if(mapShot){
+  g.drawImage(mapShot.img,0,0,1080,1920);
+  const v=g.createLinearGradient(0,0,0,1920),rgb=[1,3,5].map(i=>parseInt(c.bg[0].slice(i,i+2),16));
+  [[0,.96],[.3,.86],[.39,.08],[.56,.08],[.62,.9],[1,.96]].forEach(([p,a])=>v.addColorStop(p,`rgba(${rgb},${a})`));
+  g.fillStyle=v;g.fillRect(0,0,1080,1920);
+  // required credit, also inside the saved video and image
+  text(mapShot.credit||'OpenFreeMap © OpenMapTiles Data from OpenStreetMap',540,1745,24,c.mute,{body:1,align:'center',max:1000});
+  return;
+ }
+ if(photo){
+  const s=Math.max(1080/photo.width,1920/photo.height),w=photo.width*s,h=photo.height*s;
+  g.drawImage(photo,(1080-w)/2,(1920-h)/2,w,h);
+  const v=g.createLinearGradient(0,0,0,1920);
+  [[0,.65],[.3,.3],[.55,.4],[.75,.75],[1,.85]].forEach(([p,a])=>v.addColorStop(p,`rgba(8,9,16,${a})`));
+  g.fillStyle=v;
+ }else{
+  const v=g.createLinearGradient(0,0,500,1920);c.bg.forEach((col,i)=>v.addColorStop(i/2,col));g.fillStyle=v;
+ }
+ g.fillRect(0,0,1080,1920);
+}
+
+function route(c,box,prog){
+ let p=data.pts.filter(q=>q.lat!=null&&q.lon!=null&&(q.lat||q.lon));
+ if($('trim').checked){const end=data.pts.at(-1).d;p=p.filter(q=>q.d>200&&q.d<end-200)}
+ const [bx,by,bw,bh]=box;
+ if(p.length<2){text(data.pts.some(q=>q.lat)?'Route hidden: too short to trim':'Indoor session',540,by+bh/2,56,c.mute,{align:'center'});return}
+ const step=Math.ceil(p.length/700);if(step>1)p=p.filter((_,i)=>i%step===0||i===p.length-1);
+ const k=Math.cos(p[0].lat*Math.PI/180),xs=p.map(q=>q.lon*k),ys=p.map(q=>-q.lat);
+ const lo=a=>a.reduce((m,v)=>Math.min(m,v)),hi=a=>a.reduce((m,v)=>Math.max(m,v));
+ const x0=lo(xs),y0=lo(ys),w=hi(xs)-x0||1e-9,h=hi(ys)-y0||1e-9,s=Math.min(bw/w,bh/h);
+ const P=i=>{if(mapShot){const r=mapShot.map.project([p[i].lon,p[i].lat]);return [r.x*2,r.y*2]}return [bx+(bw-w*s)/2+(xs[i]-x0)*s,by+(bh-h*s)/2+(ys[i]-y0)*s]};
+ const sp=p.map((q,i)=>{const a=p[Math.max(0,i-8)],b=p[Math.min(p.length-1,i+8)];return (b.d-a.d)/((b.t-a.t)||1)});
+ const so=[...sp].sort((a,b)=>a-b),mn=so[so.length*.05|0],mx=so[so.length*.95|0];
+ const col=i=>mix(mapShot?'#6a3df0':c.slow,mapShot?'#ff3366':c.fast,Math.max(0,Math.min(1,(sp[i]-mn)/(mx-mn||1))));
+ // last point reached and the position between it and the next one, by moving time
+ let n=p.length-1,pos=P(n);
+ if(prog!=null&&prog<1){
+  const t=p[0].mt+(p[n].mt-p[0].mt)*prog;
+  n=0;while(n<p.length-2&&p[n+1].mt<=t)n++;
+  const f=Math.max(0,Math.min(1,(t-p[n].mt)/(p[n+1].mt-p[n].mt||1))),A=P(n),B=P(n+1);
+  pos=[A[0]+(B[0]-A[0])*f,A[1]+(B[1]-A[1])*f];
+ }
+ g.lineCap=g.lineJoin='round';
+ g.beginPath();p.forEach((_,i)=>g[i?'lineTo':'moveTo'](...P(i)));
+ g.strokeStyle=mapShot?'rgba(255,255,255,.9)':'rgba(0,0,0,.18)';g.lineWidth=mapShot?24:28;g.stroke();
+ g.lineWidth=14;
+ const seg=(A,B,color)=>{g.beginPath();g.moveTo(...A);g.lineTo(...B);g.strokeStyle=color;g.stroke()};
+ for(let i=1;i<=n;i++)seg(P(i-1),P(i),col(i));
+ if(prog!=null&&prog<1)seg(P(n),pos,col(n));
+ const dot=(xy,r,color)=>{g.beginPath();g.arc(...xy,r,0,7);g.fillStyle=color;g.fill()};
+ dot(P(0),15,mapShot?'#151a2e':c.ink);
+ if(prog==null){dot(P(p.length-1),17,c.a);return}
+ const pulse=(clockT*.8)%1;
+ dot(pos,30+40*pulse,`rgba(66,133,244,${.45*(1-pulse)})`);
+ g.save();g.shadowColor='rgba(0,0,0,.45)';g.shadowBlur=18;g.shadowOffsetY=4;dot(pos,29,'#fff');g.restore();
+ dot(pos,21,'#1a73e8');
+}
+
+function splits(unit){
+ const p=data.pts,total=p.at(-1).d/unit;
+ const every=Math.max(1,Math.ceil(total/12));
+ const out=[];let j=0,lastT=0,lastD=0;
+ for(let m=every;lastD<p.at(-1).d-1;m+=every){
+  const target=Math.min(m*unit,p.at(-1).d);
+  while(j<p.length-1&&p[j].d<target)j++;
+  const a=p[Math.max(0,j-1)],b=p[j],f=b.d>a.d?(target-a.d)/(b.d-a.d):1,t=a.mt+(b.mt-a.mt)*f;
+  const len=target-lastD;
+  if(len>unit*.2&&t>lastT)out.push({label:target<m*unit-1?'+'+(len/unit).toFixed(1):String(m),v:len/(t-lastT)});
+  lastT=t;lastD=target;
+ }
+ return out;
+}
+
+function chart(c,unit,u,ride,prog){
+ const x=80,y=1520,w=920,h=170,kind=$('chart').value;
+ const head=(a,b)=>{text(a,x,y-34,34,c.mute,{body:1,w:600});text(b,x+w,y-34,34,c.mute,{body:1,w:600,align:'right'})};
+ if(kind==='splits'){
+  const s=splits(unit);if(!s.length)return;
+  const mx=Math.max(...s.map(o=>o.v)),mn=Math.min(...s.map(o=>o.v)),best=s.findIndex(o=>o.v===mx);
+  head('Splits ('+u+')','Fastest '+(ride?(mx*3600/unit).toFixed(1)+' '+(u==='km'?'km/h':'mph'):clock(unit/mx)+' /'+u));
+  const gap=12,bw=Math.min(110,(w-gap*(s.length-1))/s.length);
+  s.forEach((o,i)=>{if(prog!=null&&prog<(i+.5)/s.length)return;const bh=(h-44)*(.35+.65*(mx>mn?(o.v-mn)/(mx-mn):1)),bx=x+i*(bw+gap);
+   g.globalAlpha=i===best?1:.45;g.fillStyle=i===best?c.a:c.ink;g.beginPath();g.roundRect(bx,y+h-40-bh,bw,bh,10);g.fill();g.globalAlpha=1;
+   g.globalAlpha=1;text(o.label,bx+bw/2,y+h,30,c.mute,{align:'center'})});
+  return;
+ }
+ const key=kind==='ele'?'ele':'hr',p=data.pts.filter(q=>q[key]!=null&&(key==='ele'||q.hr>0));
+ if(p.length<2){text(kind==='ele'?'No elevation in this file':'No heart rate in this file',540,y+80,36,c.mute,{align:'center'});return}
+ const step=Math.max(1,p.length/300|0),q=p.filter((_,i)=>i%step===0),v=q.map(o=>o[key]),mn=Math.min(...v),mx=Math.max(...v),d0=q[0].d,dd=q.at(-1).d-d0||1;
+ const ft=u==='mi';
+ head(kind==='ele'?'Elevation':'Heart rate',kind==='ele'?`${Math.round(mn*(ft?3.281:1))} to ${Math.round(mx*(ft?3.281:1))} ${ft?'ft':'m'}`:`${Math.round(mn)} to ${Math.round(mx)} bpm`);
+ g.save();if(prog!=null){g.beginPath();g.rect(x-4,y-8,(w+8)*prog,h+16);g.clip()}
+ const P=i=>[x+(q[i].d-d0)/dd*w,y+h-12-(v[i]-mn)/(mx-mn||1)*(h-24)];
+ g.beginPath();q.forEach((_,i)=>g[i?'lineTo':'moveTo'](...P(i)));g.strokeStyle=c.a;g.lineWidth=6;g.stroke();
+ g.lineTo(x+w,y+h);g.lineTo(x,y+h);g.closePath();g.globalAlpha=.22;g.fillStyle=c.a;g.fill();g.restore();
+}
+
+// prog is null for the still image, 0 to 1 while the video runs
+function draw(prog=null){
+ const c=photo?{...T[theme==='Paper'?'Dusk':theme],ink:'#fff',mute:'rgba(255,255,255,.75)'}:T[theme];
+ const u=$('units').value,unit=u==='km'?1000:1609.344,sport=$('sport').value,ride=sport==='ride';
+ background(c);
+ // top and bottom ~200px stay clear for Instagram's own buttons
+ const date=new Date(data.start).toLocaleDateString('en-GB',{weekday:'long',day:'numeric',month:'long'});
+ text($('title').value||defaultTitle(),80,278,92,c.ink,{italic:1,w:800,max:920});
+ text(date+(isSample?'  ·  SAMPLE':''),80,332,38,c.mute,{body:1});
+ const k=prog??1,dec=data.dist/unit<100?2:1,km=(data.dist*k/unit).toFixed(dec);
+ g.font='italic 800 290px "Barlow Condensed", sans-serif';
+ const w=Math.min(g.measureText((data.dist/unit).toFixed(dec)).width,780);
+ text(km,70,610,290,c.ink,{italic:1,w:800,max:780});
+ text(u,90+w,610,86,c.a,{italic:1,w:800});
+ route(c,[100,670,880,450],prog);
+ const v=data.dist/data.time;
+ const stats=[['Time',clock(data.time*k)],
+  ride?['Avg speed',(v*3600/unit).toFixed(1),u==='km'?'km/h':'mph']:['Avg pace',clock(unit/v),'/'+u]];
+ if(data.gain!=null)stats.push(['Climb',String(Math.round(data.gain*(u==='mi'?3.281:1))),u==='mi'?'ft':'m']);
+ if(data.hr)stats.push(['Avg heart',String(Math.round(data.hr)),'bpm'],['Max heart',String(Math.round(data.max)),'bpm']);
+ if(data.cal)stats.push(['Calories',String(Math.round(data.cal)),'kcal']);
+ stats.forEach(([l,val,su],i)=>{const x=80+(i%3)*320,y=1190+(i/3|0)*130;
+  text(l,x,y,32,c.mute,{body:1,w:600});
+  g.font='700 80px "Barlow Condensed", sans-serif';const tw=Math.min(g.measureText(val).width,su?220:280);
+  text(val,x,y+76,80,c.ink,{max:su?220:280});if(su)text(su,x+tw+8,y+76,34,c.mute)});
+ chart(c,unit,u,ride,prog);
+}
+
+let clockT=0,anim=0,rec=null,video=null;
+function showCanvas(){$('out').hidden=true;$('vid').hidden=true;$('vid').pause();cv.hidden=false}
+function stop(){cancelAnimationFrame(anim);if(rec){const r=rec;rec=null;r.onstop=null;r.stop()}$('controls').disabled=false;$('make').textContent='Make video';$('play').disabled=$('save').disabled=false}
+let mapShot=null,mapObj=null,mapKey='',mapTimer=0;
+function satellite(p,ready){
+ const key=mapKey,mx=l=>(l+180)/360,my=l=>.5-Math.asinh(Math.tan(l*Math.PI/180))/(2*Math.PI);
+ const xs=p.map(q=>mx(q.lon)),ys=p.map(q=>my(q.lat)),lo=a=>a.reduce((m,v)=>Math.min(m,v)),hi=a=>a.reduce((m,v)=>Math.max(m,v));
+ const x0=lo(xs),x1=hi(xs),y0=lo(ys),y1=hi(ys);
+ // world width in story pixels so the route fits between the title and the numbers
+ const world=Math.min(840/(x1-x0||1e-9),420/(y1-y0||1e-9),512*2**17);
+ const z=Math.max(0,Math.min(18,Math.ceil(Math.log2(world/256)))),n=2**z,size=world/n;
+ const left=(x0+x1)/2*world-540,top=(y0+y1)/2*world-895;
+ const img=document.createElement('canvas');img.width=1080;img.height=1920;const x=img.getContext('2d');
+ const jobs=[];
+ for(let tx=Math.floor(left/size);tx*size<left+1080;tx++)for(let ty=Math.floor(top/size);ty*size<top+1920;ty++){
+  if(ty<0||ty>=n)continue;
+  jobs.push(new Promise((ok,no)=>{const i=new Image();i.crossOrigin='anonymous';
+   i.onload=()=>{x.drawImage(i,tx*size-left,ty*size-top,size+1,size+1);ok()};i.onerror=no;
+   i.src=`https://services.arcgisonline.com/arcgis/rest/services/World_Imagery/MapServer/tile/${z}/${ty}/${(tx%n+n)%n}`}));
+ }
+ $('make').disabled=true;say('Loading the map…');
+ Promise.all(jobs).then(()=>{if(key!==mapKey)return;
+  mapShot={img,credit:'Imagery: Esri, Maxar, Earthstar Geographics, and the GIS User Community',map:{project:([lon,lat])=>({x:(mx(lon)*world-left)/2,y:(my(lat)*world-top)/2}),remove(){}}};
+  ready();say('Map ready.');redraw()
+ },()=>{if(key!==mapKey)return;mapKey='';ready();say('The satellite map did not load. Check your connection or pick another map.',true)});
+}
+function refreshMap(){
+ const style=$('mapstyle').value;
+ let p=data.pts.filter(q=>q.lat!=null&&q.lon!=null&&(q.lat||q.lon));
+ if($('trim').checked){const end=data.pts.at(-1).d;p=p.filter(q=>q.d>200&&q.d<end-200)}
+ const key=[style,$('trim').checked,data.start,data.dist,isSample].join();
+ if(key===mapKey)return;
+ mapKey=key;mapShot=null;clearTimeout(mapTimer);
+ if(mapObj){mapObj.remove();mapObj=null}
+ const ready=()=>{$('make').disabled=false};
+ ready();
+ if(!style||p.length<2)return;
+ if(style==='sat')return satellite(p,ready);
+ if(!window.maplibregl)return say('The map could not load. Check your internet connection and reload.',true);
+ const b=new maplibregl.LngLatBounds();p.forEach(q=>b.extend([q.lon,q.lat]));
+ $('make').disabled=true;say('Loading the map…');
+ const map=mapObj=new maplibregl.Map({container:'mapbox',style:'https://tiles.openfreemap.org/styles/'+style,bounds:b,
+  fitBoundsOptions:{padding:{top:345,bottom:410,left:60,right:60}},interactive:false,attributionControl:false,preserveDrawingBuffer:true,pixelRatio:2,fadeDuration:0});
+ const fail=()=>{if(map!==mapObj||mapShot)return;clearTimeout(mapTimer);ready();say('The map did not load, so the route is shown without it. Check your connection, then pick the map again.',true);mapKey=''};
+ mapTimer=setTimeout(fail,25000);
+ map.once('idle',()=>{if(map!==mapObj)return;clearTimeout(mapTimer);
+  const img=document.createElement('canvas');img.width=1080;img.height=1920;img.getContext('2d').drawImage(map.getCanvas(),0,0,1080,1920);
+  mapShot={img,map};ready();say('Map ready.');redraw()});
+}
+function redraw(){refreshMap();stop();video=null;$('savevid').hidden=true;showCanvas();draw()}
+// half a second at the start, the route, then a two second hold
+function animate(done){
+ const run=+$('len').value-2.5;let t0=null;
+ const frame=now=>{t0??=now;const t=(now-t0)/1000;clockT=t;
+  draw(Math.max(0,Math.min(1,(t-.5)/run)));
+  if(t<run+2.5)anim=requestAnimationFrame(frame);else done()};
+ anim=requestAnimationFrame(frame);
+}
+$('play').onclick=()=>{stop();showCanvas();animate(()=>{})};
+$('make').onclick=()=>{
+ if(rec){stop();showCanvas();draw();say('Video cancelled.');return}
+ stop();showCanvas();video=null;$('savevid').hidden=true;
+ const type=window.MediaRecorder&&cv.captureStream&&['video/mp4;codecs=avc1.640028','video/mp4;codecs=avc1','video/mp4','video/webm;codecs=vp9','video/webm'].find(m=>MediaRecorder.isTypeSupported(m));
+ if(!type)return say('This browser cannot record video. Open the page in a recent Chrome or Safari.',true);
+ clockT=0;draw(0);
+ const parts=[],stream=cv.captureStream(30);
+ try{rec=new MediaRecorder(stream,{mimeType:type,videoBitsPerSecond:8e6})}catch(e){return say('Recording could not start in this browser. Try Chrome or Safari.',true)}
+ rec.ondataavailable=e=>e.data.size&&parts.push(e.data);
+ rec.onstop=()=>{rec=null;stop();
+  const ext=type.startsWith('video/mp4')?'mp4':'webm';
+  video={blob:new Blob(parts,{type:type.split(';')[0]}),ext};
+  if($('vid').src)URL.revokeObjectURL($('vid').src);
+  $('vid').src=URL.createObjectURL(video.blob);cv.hidden=true;$('vid').hidden=false;$('vid').play().catch(()=>{});
+  $('savevid').hidden=false;
+  say(ext==='mp4'?'Your video is ready. Press Save video.':'Your video is ready, but this browser only makes WebM, which Instagram may refuse. Chrome or Safari up to date can make MP4.',ext!=='mp4')};
+ rec.start();
+ $('controls').disabled=true;$('play').disabled=$('save').disabled=true;$('make').textContent='Cancel recording';
+ say('Recording. Keep this page open and on screen.');
+ animate(()=>setTimeout(()=>rec&&rec.stop(),100));
+};
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&rec){stop();showCanvas();draw();say('Recording stopped because the page was hidden. Press Make video again.',true)}});
+$('savevid').onclick=async()=>{
+ if(!video)return;
+ const d=await Promise.race([dl,new Promise(r=>setTimeout(r,1500,null))]);
+ const no='Saving did not work here. Try again, or open this page in a browser on a computer.';
+ if(!d)return say(no,true);
+ try{await d.save({filename:'story-recap.'+video.ext,data:video.blob});say('Choose Save Video in the share sheet.')}catch(e){say(e.code==='declined'?'Not saved. Press Save video to try again.':no,true)}
+};
+function say(s,err){$('msg').textContent=s;$('msg').className=err?'err':''}
+
+async function load(file){
+ if(!file)return;
+ try{
+  const d=parse(await file.text());
+  data=d;isSample=false;$('sport').value=d.sport;$('title').value=defaultTitle();
+  say('Loaded '+file.name);redraw();
+ }catch(e){say(e.message,true)}
+}
+$('tcx').onchange=e=>{load(e.target.files[0]);e.target.value=''};
+const drop=$('drop');
+addEventListener('dragover',e=>{e.preventDefault();drop.classList.add('over')});
+addEventListener('dragleave',()=>drop.classList.remove('over'));
+addEventListener('drop',e=>{e.preventDefault();drop.classList.remove('over');load(e.dataTransfer.files[0])});
+$('photo').onchange=e=>{const f=e.target.files[0];e.target.value='';if(!f)return;
+ const r=new FileReader();r.onload=()=>{const i=new Image();i.onload=()=>{photo=i;$('nophoto').hidden=false;redraw()};i.onerror=()=>say('That photo could not be opened. Try a JPEG or PNG.',true);i.src=r.result};r.readAsDataURL(f)};
+$('len').onchange=redraw;
+$('nophoto').onclick=()=>{photo=null;$('nophoto').hidden=true;redraw()};
+for(const name in T){const b=document.createElement('button');b.textContent=name;b.setAttribute('aria-pressed',name===theme);
+ b.onclick=()=>{theme=name;[...$('themes').children].forEach(x=>x.setAttribute('aria-pressed',x===b));redraw()};$('themes').append(b)}
+$('title').oninput=()=>{redraw()};
+$('sport').onchange=()=>{$('title').value=defaultTitle();redraw()};
+for(const i of ['units','chart','trim','mapstyle'])$(i).onchange=redraw;
+
+const dl=Promise.resolve({save:({filename,data})=>new Promise((ok,no)=>{const r=new FileReader();r.onload=()=>{window.webkit.messageHandlers.save.postMessage({name:filename,data:r.result.split(',')[1]});ok()};r.onerror=no;r.readAsDataURL(data)})});
+function fallback(){$('vid').hidden=true;$('out').src=cv.toDataURL('image/png');$('out').hidden=false;cv.hidden=true;say('Press and hold the image (or right-click it) and choose Save.')}
+$('save').onclick=async()=>{
+ stop();showCanvas();draw();
+ const d=await Promise.race([dl,new Promise(r=>setTimeout(r,1500,null))]);
+ if(!d)return fallback();
+ cv.toBlob(async blob=>{try{await d.save({filename:'story-recap.png',data:blob});say('Choose Save Image in the share sheet.')}catch(e){fallback()}},'image/png');
+};
+
+$('title').value=defaultTitle();
+const keep=['title','sport','units','chart'];
+function start(s){if(s&&s.data){({data,theme,isSample}=s);keep.forEach(i=>$(i).value=s.v[i]);$('trim').checked=s.trim;[...$('themes').children].forEach(b=>b.setAttribute('aria-pressed',b.textContent===theme))}redraw()}
+window.claude?.hot?.snapshot(()=>({data,theme,isSample,trim:$('trim').checked,v:Object.fromEntries(keep.map(i=>[i,$(i).value]))}));
+window.claude?.hot?.ready?window.claude.hot.ready(start):start(window.claude?.hot?.data);
+Promise.all(['italic 800 90px "Barlow Condensed"','700 80px "Barlow Condensed"','500 38px Barlow','600 32px Barlow'].map(f=>document.fonts.load(f))).then(redraw,redraw);
+</script>
+</body>
+</html>
